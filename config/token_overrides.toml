@@ -1,0 +1,17 @@
+# Ручная классификация токенов (приоритет над авто-определением)
+
+[FOLKS]
+category = "defi"
+chain = "avalanche"
+
+[PEPE]
+category = "meme"
+chain = "ethereum"
+
+[USDC]
+category = "tradfi"
+chain = "ethereum"
+
+[ONDO]
+category = "rwa"
+chain = "ethereum"

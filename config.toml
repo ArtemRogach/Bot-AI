@@ -1,0 +1,36 @@
+[rsi]
+period = 14
+upper = 70
+lower = 30
+
+[filters]
+min_turnover_usd = 1_000_000
+min_candle_volume_usdt = 50_000
+min_abs_delta_24h_pct = 5.0
+
+[scanner]
+poll_interval_seconds = 14400  # 4 часа
+timeframe_minutes = "240"
+candle_limit = 150
+max_workers = 10
+
+# 🆕 Настройки синхронизации внешних данных
+[sync]
+min_market_cap_usd = 1_000_000  # Фильтр капитализации при загрузке маппинга
+
+[ai]
+model = "qwen-plus"
+temperature = 0.15
+timeout_seconds = 60
+
+[classifier]
+# Авто-классификация по геко-категориям
+use_coingecko_categories = true
+# Ручные переопределения (опционально)
+overrides_path = "config/token_overrides.toml"
+
+[divergence]
+lookback = 5   # полуокно пивота: баров слева/справа
+window = 50    # анализируемое окно, баров
+min_gap = 5    # мин. расстояние между пивотами, баров
+max_gap = 40   # макс. расстояние между пивотами, баров

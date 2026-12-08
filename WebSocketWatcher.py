@@ -1,0 +1,411 @@
+import time
+import logging
+import os
+import threading
+from datetime import datetime
+
+import pandas as pd
+import ta
+import requests
+from pybit.unified_trading import HTTP
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from signal_journal import log_signal
+try:
+    import tomllib          # Python 3.11+
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib  # Python 3.10 и ниже: pip install tomli
+    except ModuleNotFoundError:
+        print("Ошибка: установите tomli → pip install tomli")
+        exit(1)
+from pathlib import Path
+
+# ===== ПОДДЕРЖКА .env =====
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    print("Предупреждение: python-dotenv не установлен, переменные окружения читаются напрямую из системы")
+    def load_dotenv(*args, **kwargs):
+        pass
+
+load_dotenv()
+
+# ===== НАСТРОЙКИ =====
+BYBIT_API_KEY       = os.getenv("BYBIT_API_KEY")
+BYBIT_API_SECRET    = os.getenv("BYBIT_API_SECRET")
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL")
+IS_TESTNET = os.getenv("BYBIT_TESTNET", "False").lower() in ("true", "1", "yes")
+
+# ===== ПРОВЕРКА ПОДКЛЮЧЕНИЯ К BYBIT =====
+if not BYBIT_API_KEY or not BYBIT_API_SECRET:
+    print("Предупреждение: ключи Bybit не заданы → публичные эндпоинты без авторизации")
+    print("Если задаёте ключи — только read-only, без прав на торговлю и вывод")
+    BYBIT_API_KEY = None
+    BYBIT_API_SECRET = None
+
+# ===== ПРОВЕРКА ПОДКЛЮЧЕНИЯ К DISCORD =====
+if not DISCORD_WEBHOOK_URL:
+    print("Предупреждение: DISCORD_WEBHOOK_URL не указан → уведомления в Discord отключены")
+
+# ===== ПОДТЯГИВАЕМ ПЕРЕМЕННЫЕ ИЗ КОНФИГА =====
+CONFIG_PATH = Path(__file__).parent / "config.toml"
+try:
+    with open(CONFIG_PATH, "rb") as f:
+        config = tomllib.load(f)
+except FileNotFoundError:
+    print(f"Конфиг не найден: {CONFIG_PATH}")
+    exit(1)
+except tomllib.TOMLDecodeError as e:
+    print(f"Ошибка в файле config.toml: {e}")
+    exit(1)
+
+RSI_PERIOD       = config.get("rsi", {}).get("period", 14)
+RSI_UPPER        = config.get("rsi", {}).get("upper", 70)
+RSI_LOWER        = config.get("rsi", {}).get("lower", 30)
+
+MIN_TURNOVER     = config.get("filters", {}).get("min_turnover_usd", 1_000_000.0)
+MIN_CANDLE_VOL   = config.get("filters", {}).get("min_candle_volume_usdt", 50_000.0)
+MIN_DELTA_24H    = config.get("filters", {}).get("min_abs_delta_24h_pct", 5.0)
+
+POLL_INTERVAL    = config.get("scanner", {}).get("poll_interval_seconds", 3600)
+TIMEFRAME        = config.get("scanner", {}).get("timeframe_minutes", "240")
+CANDLE_LIMIT     = config.get("scanner", {}).get("candle_limit", 150)
+MAX_WORKERS      = config.get("scanner", {}).get("max_workers", 10)
+
+# ===== ПРОВЕРКА MAX_WORKERS =====
+if not isinstance(MAX_WORKERS, int) or MAX_WORKERS < 1:
+    MAX_WORKERS = 10
+    print("MAX_WORKERS исправлен на 10")
+
+# ===== ЛОГИРОВАНИЕ =====
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.FileHandler("rsi_monitor.log"), logging.StreamHandler()]
+)
+
+# ===== THREAD-LOCAL КЛИЕНТ BYBIT =====
+# Каждый поток получает свой экземпляр HTTP-клиента,
+# что исключает гонки при параллельных запросах.
+_thread_local = threading.local()
+
+
+def get_thread_client() -> HTTP:
+    """Возвращает клиент Bybit, привязанный к текущему потоку."""
+    if not hasattr(_thread_local, "client"):
+        _thread_local.client = HTTP(
+            testnet=IS_TESTNET,
+            api_key=BYBIT_API_KEY,
+            api_secret=BYBIT_API_SECRET,
+        )
+    return _thread_local.client
+
+
+def init_client() -> HTTP:
+    """Создаёт клиент для основного потока (загрузка тикеров)."""
+    try:
+        return HTTP(testnet=IS_TESTNET, api_key=BYBIT_API_KEY, api_secret=BYBIT_API_SECRET)
+    except Exception as e:
+        logging.error(f"Ошибка создания клиента: {e}")
+        raise
+
+
+#===== DISCORD =====
+def send_discord_message(content: str) -> None:
+    """
+    Отправляет сообщение в Discord.
+    Если длина > 2000 символов — разбивает на несколько сообщений.
+    """
+    if not DISCORD_WEBHOOK_URL:
+        logging.info("Discord webhook не настроен — сообщение не отправлено")
+        return
+
+    MAX_LEN = 1900  # Discord limit is 2000, оставляем запас
+    lines = content.split('\n')
+
+    chunks = []
+    current_chunk = []
+    current_len = 0
+
+    for line in lines:
+        line_len = len(line) + 1  # +1 учитывает символ переноса \n
+        # Если добавление целой строки превысит лимит и в чанке уже что-то есть → сохраняем чанк
+        if current_len + line_len > MAX_LEN and current_chunk:
+            chunks.append('\n'.join(current_chunk))
+            current_chunk = [line]
+            current_len = line_len
+        else:
+            current_chunk.append(line)
+            current_len += line_len
+
+    # Добавляем последний чанк
+    if current_chunk:
+        chunks.append('\n'.join(current_chunk))
+
+    total = len(chunks)
+    for i, chunk in enumerate(chunks, 1):
+        # Если сообщение разбито на части, оборачиваем каждую в код-блок для чистоты
+        if total > 1:
+            formatted_chunk = f"```\n{chunk}\n```"
+        else:
+            formatted_chunk = chunk  # Одинарное сообщение оставляем как есть (в main уже есть ```)
+
+        payload = {
+            "content": formatted_chunk,
+            "username": "RSI 4h Scanner",
+            "avatar_url": "https://i.imgur.com/4M34hi2.png",
+        }
+
+        try:
+            response = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=10)
+            response.raise_for_status()
+            logging.info(f"✅ Часть {i}/{total} отправлена в Discord ({len(formatted_chunk)} симв.)")
+        except requests.RequestException as e:
+            logging.error(f"❌ Ошибка отправки части {i} в Discord: {e}")
+
+
+# ===== RSI =====
+
+def calculate_rsi(close: pd.Series, period: int = 14) -> float:
+    """Вычисляет последнее значение RSI. Возвращает nan при нехватке данных."""
+    if len(close) < period:
+        return float("nan")
+    try:
+        rsi_series = ta.momentum.RSIIndicator(close=close, window=period).rsi()
+        val = rsi_series.iloc[-1]
+        return float(val) if not pd.isna(val) else float("nan")
+    except Exception as e:
+        logging.error(f"RSI calc error: {e}")
+        return float("nan")
+
+def _drop_unclosed(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
+    """Отбрасывает незакрытую последнюю свечу."""
+    if df is None or df.empty:
+        return df
+    last_ts = int(df["ts"].iloc[-1])
+    if time.time() * 1000 < last_ts + interval_minutes * 60 * 1000:
+        return df.iloc[:-1].copy()
+    return df
+
+
+def seconds_to_next_close(interval_minutes: int, delay_seconds: int = 30) -> float:
+    """Секунды до следующей границы свечи + задержка на финализацию данных биржей."""
+    interval = interval_minutes * 60
+    now = time.time()
+    next_boundary = (int(now) // interval + 1) * interval
+    return max(1.0, next_boundary + delay_seconds - now)
+
+# ===== ТИКЕРЫ =====
+
+def fetch_high_volume_tickers(client: HTTP) -> dict:
+    """Загружает все linear-тикеры и фильтрует по обороту."""
+    try:
+        resp = client.get_tickers(category="linear")
+        if resp.get("retCode") != 0:
+            logging.error(f"Bybit error: {resp.get('retMsg')}")
+            return {}
+
+        tickers: dict = {}
+        for item in resp["result"]["list"]:
+            symbol = item.get("symbol", "")
+            if not symbol.endswith("USDT"):
+                continue
+            try:
+                vol24 = float(item.get("turnover24h", "0"))
+            except (ValueError, TypeError):
+                continue
+            if vol24 >= MIN_TURNOVER:
+                tickers[symbol] = item
+
+        logging.info(
+            f"Загружено {len(resp['result']['list'])} тикеров | "
+            f"отобрано {len(tickers)} >= ${MIN_TURNOVER:,.0f}"
+        )
+        return tickers
+
+    except Exception as e:
+        logging.error(f"Ошибка загрузки тикеров: {e}")
+        return {}
+
+
+# ===== KLINES =====
+
+def get_klines(client: HTTP, symbol: str) -> pd.DataFrame | None:
+    """Загружает OHLCV-свечи и рассчитывает ATR. Возвращает None при ошибке."""
+    try:
+        r = client.get_kline(
+            category="linear",
+            symbol=symbol,
+            interval=TIMEFRAME,
+            limit=CANDLE_LIMIT,
+        )
+        rows = r.get("result", {}).get("list", [])
+        if len(rows) < 30:
+            return None
+
+        rows.reverse()
+        df = pd.DataFrame(rows, columns=["ts", "o", "h", "l", "c", "v", "turnover"])
+
+        df["open"]     = pd.to_numeric(df["o"],        errors="coerce")
+        df["high"]     = pd.to_numeric(df["h"],        errors="coerce")
+        df["low"]      = pd.to_numeric(df["l"],        errors="coerce")
+        df["close"]    = pd.to_numeric(df["c"],        errors="coerce")
+        df["vol_usdt"] = pd.to_numeric(df["turnover"], errors="coerce")
+
+        if df[["open", "high", "low", "close"]].isna().any().any():
+            return None
+
+        df = _drop_unclosed(df, int(TIMEFRAME))
+        if len(df) < 30:
+            return None
+
+        df["atr"] = ta.volatility.AverageTrueRange(
+            high=df["high"],
+            low=df["low"],
+            close=df["close"],
+            window=14,
+        ).average_true_range()
+
+        if pd.isna(df["atr"].iloc[-1]):
+            return None
+
+        return df
+
+    except Exception as e:
+        logging.debug(f"Klines {symbol} → {e}")
+        return None
+
+
+# ===== ОБРАБОТКА ОДНОГО СИМВОЛА =====
+
+def process_symbol(symbol: str, tickers_dict: dict) -> tuple[str, str | None, str]:
+    """
+    Выполняется в отдельном потоке.
+    Использует thread-local клиент, поэтому потокобезопасна.
+
+    Возвращает: (symbol, signal_text | None, status_message)
+    """
+    client = get_thread_client()
+
+    try:
+        df = get_klines(client, symbol)
+        if df is None:
+            return symbol, None, "no data / too few candles"
+
+        last_vol = df["vol_usdt"].iloc[-1]
+        if last_vol < MIN_CANDLE_VOL:
+            return symbol, None, "low candle volume"
+
+        ticker = tickers_dict.get(symbol)
+        if not ticker:
+            return symbol, None, "ticker not found"
+
+        try:
+            delta_24h = float(ticker.get("price24hPcnt", "0")) * 100
+        except (ValueError, TypeError):
+            return symbol, None, "invalid delta"
+
+        if abs(delta_24h) < MIN_DELTA_24H:
+            return symbol, None, "small 24h change"
+
+        rsi = calculate_rsi(df["close"], RSI_PERIOD)
+        if pd.isna(rsi):
+            return symbol, None, "rsi nan"
+
+        atr_last = df["atr"].iloc[-1]
+        current_price = df["close"].iloc[-1]
+        atr_percent = (atr_last / current_price * 100) if current_price > 0 else 0.0
+
+        emoji = ""
+        if rsi > RSI_UPPER:
+            emoji = "📈"
+        elif rsi < RSI_LOWER:
+            emoji = "📉"
+
+        if emoji:
+            # Одна строка — и для консоли, и для Discord (моноширинный блок)
+            signal = f"{emoji} {symbol:<12} │ RSI {rsi:5.1f} │ ∆24h {delta_24h:+7.2f}% │ ATR {atr_percent:>5.2f}%"
+            log_signal(
+                source="scanner", symbol=symbol, timeframe=TIMEFRAME,
+                price=float(current_price), rsi=float(rsi), atr_pct=float(atr_percent),
+                delta_24h=float(delta_24h),
+                recommendation="RSI_OVERBOUGHT" if rsi > RSI_UPPER else "RSI_OVERSOLD",
+            )
+            print(f"  {signal}")
+            return symbol, signal, "signal"
+
+        return symbol, None, "no signal"
+
+    except Exception as e:
+        return symbol, None, f"exception: {e}"
+
+# ===== ГЛАВНЫЙ ЦИКЛ =====
+def main() -> None:
+    # Клиент основного потока — только для загрузки тикеров
+    main_client = init_client()
+    print("RSI 4h сканер (параллельная версия) | пары ≥ $1M 24h | уведомления в Discord")
+    cycle = 0
+    while True:
+        cycle += 1
+        ts_start = time.time()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        tickers_dict = fetch_high_volume_tickers(main_client)
+        if not tickers_dict:
+            print("   Не удалось загрузить тикеры → пауза 5 мин")
+            time.sleep(300)
+            continue
+
+        symbols = list(tickers_dict.keys())
+
+        signals: list[str] = []
+
+        start_process = time.time()
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {
+                executor.submit(process_symbol, symbol, tickers_dict): symbol
+                for symbol in symbols
+            }
+            for future in as_completed(futures):
+                symbol, signal, status = future.result()
+                if signal:
+                    signals.append(signal)
+                elif status.startswith("exception"):
+                    logging.error(f"{symbol} → {status}")
+
+        elapsed_process = time.time() - start_process
+
+        if signals:
+            header = f"RSI 4h сканер • {now_str} • сигналов: {len(signals)}\n"
+            body = "```\n" + "\n".join(sorted(signals)) + "\n```"
+            send_discord_message(header + body)
+        else:
+            print("   Нет активных сигналов")
+
+        elapsed = time.time() - ts_start
+        wait = seconds_to_next_close(int(TIMEFRAME), delay_seconds=30)
+        m, s = divmod(int(wait), 60)
+
+        # Соединенный вывод
+        print(f"\n   Обработано за {elapsed_process:.1f} с • Цикл: {elapsed:.0f} с → следующий через {m:2d} мин {s:02d} с")
+
+        if wait > 0:
+            time.sleep(wait)
+
+if __name__ == "__main__":
+    main()
+
+# ===== РАБОТА СКРИПТА =====
+"""
+1. Запрос всех тикеров → отбор по обороту ≥ $1M     (fetch_high_volume_tickers)
+2. Для каждой пары (параллельно):                    (process_symbol, thread-local клиент)
+   - Загрузить 150 × 4h свечей                       (get_klines)
+   - Посчитать ATR
+   - Проверить объём последней свечи ≥ $50k
+   - Проверить |∆ цены 24h| ≥ 5%
+   - Посчитать RSI(14)
+   - Если RSI > 70 или < 30 → добавить в список сигналов
+3. Если сигналы есть → отправить одно общее сообщение в Discord
+4. Подождать оставшееся время до следующего цикла
+"""
+

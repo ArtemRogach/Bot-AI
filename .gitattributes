@@ -1,0 +1,13 @@
+# Единые правила переносов строк независимо от ОС
+* text=auto
+
+# Shell-скрипты — строго LF везде (CRLF ломает bash на Linux)
+*.sh text eol=lf
+
+# Бинарные файлы — не нормализовать
+*.db binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary

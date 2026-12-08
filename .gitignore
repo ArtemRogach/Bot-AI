@@ -1,0 +1,44 @@
+# Secrets
+.env
+*.key
+*.secret
+*.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Logs
+*.log
+logs/
+
+# Database (создаются автоматически при первом запуске)
+scanner.db
+data/*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Parser debug artifacts
+dropstab_*_playwright.html
+dropstab_*_screenshot.png
+dropstab_*_parsed.json
+dropstab_*_error.txt
