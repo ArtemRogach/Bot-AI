@@ -184,6 +184,18 @@ def calculate_rsi(close: pd.Series, period: int = 14) -> float:
         logging.error(f"RSI calc error: {e}")
         return float("nan")
 
+def fmt_price_adaptive(p: float) -> str:
+    """Адаптивная точность цены: >=1c -> 4 знака, дешевле -> 6/8/10."""
+    if p is None:
+        return "—"
+    if p < 0.000001:
+        return f"{p:.10f}"
+    if p < 0.0001:
+        return f"{p:.8f}"
+    if p < 0.01:
+        return f"{p:.6f}"
+    return f"{p:.4f}"
+
 def _drop_unclosed(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
     """Отбрасывает незакрытую последнюю свечу."""
     if df is None or df.empty:
@@ -341,7 +353,7 @@ def process_symbol(symbol: str, tickers_dict: dict) -> tuple[str, str | None, st
         if emoji:
             # Одна строка — и для консоли, и для Discord (моноширинный блок)
             signal = (f"{emoji} {symbol:<12} │ RSI {rsi:5.1f} │ ∆24h {delta_24h:+7.2f}% "
-                      f"│ Fund {funding:+.2f}% │ Price {live_price:.4f}")
+                      f"│ Fund {funding:+.2f}% │ Price {fmt_price_adaptive(live_price)}")
             log_signal(
                 source="scanner", symbol=symbol, timeframe=TIMEFRAME,
                 price=float(current_price), rsi=float(rsi), atr_pct=float(atr_percent),
