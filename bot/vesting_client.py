@@ -27,7 +27,7 @@ async def fetch_vesting(symbol: str):
         return hit["data"]
 
     try:
-        import parser as dropstab_parser  # lazy: playwright не обязателен
+        from . import parser as dropstab_parser  # lazy: playwright не обязателен
     except ImportError:
         logger.warning("vesting: parser/playwright недоступен")
         return None

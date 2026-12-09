@@ -20,7 +20,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib  # Python 3.10: уже есть в requirements.txt
 
-_CFG_PATH = Path(__file__).parent / "config.toml"
+_CFG_PATH = Path(__file__).resolve().parent.parent / "config" / "config.toml"
 try:
     with open(_CFG_PATH, "rb") as _f:
         _DIV_CFG = tomllib.load(_f).get("divergence", {})

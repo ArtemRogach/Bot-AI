@@ -8,7 +8,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_DB = Path(__file__).resolve().parent / "data" / "signals.db"
+_DB = Path(__file__).resolve().parent.parent / "data" / "signals.db"
 _DB.parent.mkdir(parents=True, exist_ok=True)
 
 _COLUMNS = ("ts", "source", "symbol", "timeframe", "price", "rsi", "atr_pct", "delta_24h",

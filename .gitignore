@@ -42,3 +42,5 @@ dropstab_*_playwright.html
 dropstab_*_screenshot.png
 dropstab_*_parsed.json
 dropstab_*_error.txt
+# Logs dir
+log/

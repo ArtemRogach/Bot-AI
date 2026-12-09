@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from advanced_metrics import fetch_advanced_metrics
+from bot.advanced_metrics import fetch_advanced_metrics
 
 
 async def main():

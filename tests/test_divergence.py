@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np
 import pandas as pd
 
-from advanced_metrics import _find_extrema, _detect_price_rsi_divergence
+from bot.advanced_metrics import _find_extrema, _detect_price_rsi_divergence
 
 
 def zigzag(points, n=50):

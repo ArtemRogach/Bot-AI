@@ -15,7 +15,7 @@ except ModuleNotFoundError:
 
 logger = logging.getLogger(__name__)
 
-PROJECT_DIR = Path(__file__).parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_DIR / "config" / "token_overrides.toml"
 
 CATEGORY_KEYWORDS = {

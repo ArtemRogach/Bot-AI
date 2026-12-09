@@ -10,12 +10,12 @@ import logging
 import asyncio
 from typing import Optional, Dict, Any
 
-from cg_scanner import fetch_live_data
-from advanced_metrics import fetch_advanced_metrics
-from token_classifier import classify_token
-from vesting_client import fetch_vesting
-from data_sync.cache_manager import get_coingecko_id
-from signal_journal import log_signal
+from .cg_scanner import fetch_live_data
+from .advanced_metrics import fetch_advanced_metrics
+from .token_classifier import classify_token
+from .vesting_client import fetch_vesting
+from .data_sync.cache_manager import get_coingecko_id
+from .signal_journal import log_signal
 
 logger = logging.getLogger(__name__)
 

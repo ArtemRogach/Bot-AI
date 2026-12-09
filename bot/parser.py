@@ -14,7 +14,9 @@ if TYPE_CHECKING:
 
 # === КОНФИГ ===
 DROPSTAB_BASE = "https://dropstab.com"
-PROJECT_DIR = Path(__file__).parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+OUT_DIR = PROJECT_DIR / "log"
+OUT_DIR.mkdir(parents=True, exist_ok=True)
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 # Таймауты (мс)
@@ -327,7 +329,7 @@ async def main(symbol: str = "FOLKS", headless: bool = True):
             
             # Сохраняем полный HTML для отладки
             html = await page.content()
-            html_file = PROJECT_DIR / f"dropstab_{clean_symbol.lower()}_playwright.html"
+            html_file = OUT_DIR / f"dropstab_{clean_symbol.lower()}_playwright.html"
             with open(html_file, "w", encoding="utf-8") as f:
                 f.write(html)
             log(f"💾 HTML сохранён: {html_file}")

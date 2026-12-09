@@ -17,6 +17,6 @@ echo "[$(date '+%F %T')] 🚀 Запуск синхронизации (project: 
 source "$VENV_DIR/bin/activate"
 cd "$PROJECT_DIR"
 
-python -m data_sync.sync_mapping >> "$LOG_FILE" 2>&1
+python -m bot.data_sync.sync_mapping >> "$LOG_FILE" 2>&1
 
 echo "[$(date '+%F %T')] ✅ Синхронизация завершена" >> "$LOG_FILE"

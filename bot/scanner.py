@@ -10,7 +10,7 @@ import ta
 import requests
 from pybit.unified_trading import HTTP
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from signal_journal import log_signal
+from .signal_journal import log_signal
 try:
     import tomllib          # Python 3.11+
 except ModuleNotFoundError:
@@ -29,7 +29,7 @@ except ImportError:
     def load_dotenv(*args, **kwargs):
         pass
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 # ===== НАСТРОЙКИ =====
 BYBIT_API_KEY       = os.getenv("BYBIT_API_KEY")
@@ -49,7 +49,7 @@ if not DISCORD_WEBHOOK_URL:
     print("Предупреждение: DISCORD_WEBHOOK_URL не указан → уведомления в Discord отключены")
 
 # ===== ПОДТЯГИВАЕМ ПЕРЕМЕННЫЕ ИЗ КОНФИГА =====
-CONFIG_PATH = Path(__file__).parent / "config.toml"
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "config.toml"
 try:
     with open(CONFIG_PATH, "rb") as f:
         config = tomllib.load(f)
@@ -79,10 +79,12 @@ if not isinstance(MAX_WORKERS, int) or MAX_WORKERS < 1:
     print("MAX_WORKERS исправлен на 10")
 
 # ===== ЛОГИРОВАНИЕ =====
+_LOG_DIR = Path(__file__).resolve().parent.parent / "log"
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.FileHandler("rsi_monitor.log"), logging.StreamHandler()]
+    handlers=[logging.FileHandler(_LOG_DIR / "rsi_monitor.log", encoding="utf-8"), logging.StreamHandler()]
 )
 
 # ===== THREAD-LOCAL КЛИЕНТ BYBIT =====

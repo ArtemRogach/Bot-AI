@@ -2,7 +2,7 @@
 import sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from advanced_metrics import _mtf_alignment, _parse_funding, _parse_oi
+from bot.advanced_metrics import _mtf_alignment, _parse_funding, _parse_oi
 
 now = int(time.time() * 1000); H = 3600 * 1000
 
