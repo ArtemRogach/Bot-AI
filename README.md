@@ -108,6 +108,15 @@ scripts/cron_daily_sync.sh                 # ежедневная синхрон
 python tests/test_divergence.py
 python tests/test_mtf.py
 ```
+## 🐳 Docker
+
+```bash
+docker compose build
+docker compose run --rm bot python -m bot.data_sync.sync_mapping   # первичный маппинг
+docker compose up -d
+docker compose logs -f
+```
+Данные и логи живут в volumes `bot-data` / `bot-log` и переживают пересборку.
 
 ## 🗄️ Данные и логи
 
