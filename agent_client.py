@@ -40,6 +40,22 @@ def _safe_int(val, default=0):
         return default
 
 
+def _fmt_opt(v, spec=".4f"):
+    return f"{v:{spec}}" if v is not None else "N/A"
+
+
+def _fmt_mtf(mtf: dict) -> str:
+    out = []
+    for tf in ("1h", "4h", "1d"):
+        d = mtf.get(tf) or {}
+        if d:
+            out.append(f"• {tf}: RSI {d.get('rsi', 'N/A')} | trend {d.get('ema_trend', 'N/A')} "
+                       f"| MACD {d.get('macd_signal', 'N/A')} | div {d.get('divergence_rsi', 'NONE')}")
+        else:
+            out.append(f"• {tf}: N/A")
+    return "\n".join(out)
+
+
 async def search_coingecko_fallback(symbol: str) -> Optional[str]:
     """Только точное совпадение тикера; среди совпадений — топ по market cap."""
     try:
@@ -242,7 +258,8 @@ Respond STRICTLY in JSON format with this structure:
     "price_trend": "BEARISH",
     "funding": 0.005,
     "divergence_rsi": "NONE",
-    "divergence_volume": "NONE"
+    "divergence_volume": "NONE",
+    "mtf_alignment": "MIXED_BULL"
   },
   "fundamentals": {
     "dev_commits": 0,
@@ -268,8 +285,18 @@ RULES:
 - If data unavailable, use 0 or "N/A"
 - Be objective and risk-aware
 - If next_unlock is "N/A" and FDV is much larger than market_cap, flag unlock/dilution risk
+- Weigh multi-timeframe alignment: counter-trend 1h signals against the 1d trend deserve lower confidence
+- Use funding/OI dynamics (avg funding, sign flips, OI delta) to gauge squeeze/positioning risk
 """
-    
+
+    alignment = bybit_data.get("mtf_alignment") or "UNKNOWN"
+    mtf_block = _fmt_mtf(bybit_data.get("mtf") or {})
+    fa24 = _fmt_opt(bybit_data.get("funding_avg_24h"))
+    fa72 = _fmt_opt(bybit_data.get("funding_avg_72h"))
+    flips = bybit_data.get("funding_flips_72h")
+    oi24 = _fmt_opt(bybit_data.get("oi_delta_24h_pct"), ".2f")
+    oi72 = _fmt_opt(bybit_data.get("oi_delta_72h_pct"), ".2f")
+
     user_content = f"""
 Analyze token: {prompt_data['symbol']} ({prompt_data['coin_id']})
 
@@ -289,6 +316,14 @@ Analyze token: {prompt_data['symbol']} ({prompt_data['coin_id']})
 • Funding: {prompt_data['funding'] or 0:.4f}%
 • Div (RSI): {prompt_data['divergence_rsi']}
 • Div (Vol): {prompt_data['divergence_volume']}
+
+🧭 MULTI-TIMEFRAME (alignment: {alignment}):
+{mtf_block}
+
+💓 FUNDING / OI DYNAMICS (72h):
+• Funding avg 24h: {fa24}% | 72h: {fa72}%
+• Funding sign flips (72h): {flips if flips is not None else 'N/A'}
+• OI Δ24h: {oi24}% | Δ72h: {oi72}%
 
 🏛️ FUNDAMENTALS:
 • Market Cap: ${prompt_data['market_cap']:,.0f}
@@ -327,6 +362,13 @@ Analyze token: {prompt_data['symbol']} ({prompt_data['coin_id']})
         "oi_usd": bybit_data.get("open_interest_usd"),
         "divergence_rsi": bybit_data.get("divergence_rsi", "NONE"),
         "divergence_volume": bybit_data.get("divergence_volume", "NONE"),
+        "mtf_alignment": bybit_data.get("mtf_alignment"),
+        "mtf": bybit_data.get("mtf"),
+        "funding_avg_24h": bybit_data.get("funding_avg_24h"),
+        "funding_avg_72h": bybit_data.get("funding_avg_72h"),
+        "funding_flips_72h": bybit_data.get("funding_flips_72h"),
+        "oi_delta_24h_pct": bybit_data.get("oi_delta_24h_pct"),
+        "oi_delta_72h_pct": bybit_data.get("oi_delta_72h_pct"),
     }
     
     for key, value in factual_tech.items():

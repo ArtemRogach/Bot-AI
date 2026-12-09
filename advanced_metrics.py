@@ -8,6 +8,7 @@ import pandas as pd
 import ta
 import time
 import logging
+import asyncio
 from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -42,24 +43,27 @@ def _drop_unclosed(df: Optional[pd.DataFrame], interval_minutes: int = 240) -> O
     return df
 
 async def fetch_advanced_metrics(symbol: str) -> Dict[str, Any]:
-    """Полный расчет метрик."""
+    """MTF (1h/4h/1d) + funding/OI снапшот и динамика. Плоские поля = 4h."""
     bybit_symbol = symbol.upper().replace("USDT", "") + "USDT"
-    logger.info(f"📊 Calculating metrics for {bybit_symbol}")
-    
-    klines = await _fetch_klines(bybit_symbol, limit=150)
-    klines = _drop_unclosed(klines)
-    indicators = _calc_indicators(klines)
-    ticker = await _fetch_ticker(bybit_symbol)
-    
-    return {**indicators, **ticker}
+    logger.info(f"📊 Calculating MTF metrics for {bybit_symbol}")
+    mtf = await fetch_mtf_metrics(bybit_symbol)
+    base = mtf.get("4h", {})
+    res = await asyncio.gather(
+        _fetch_ticker(bybit_symbol),
+        fetch_funding_oi_history(bybit_symbol),
+        return_exceptions=True,
+    )
+    ticker = res[0] if isinstance(res[0], dict) else {"funding_rate": 0, "open_interest_usd": 0}
+    history = res[1] if isinstance(res[1], dict) else {}
+    return {**base, **ticker, **history, "mtf": mtf, "mtf_alignment": _mtf_alignment(mtf)}
 
 
-async def _fetch_klines(symbol: str, limit: int = 150) -> Optional[pd.DataFrame]:
+async def _fetch_klines(symbol: str, limit: int = 150, interval: str = "240") -> Optional[pd.DataFrame]:
     """Загружает свечи с Bybit."""
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(f"{BYBIT_API}/market/kline", params={
-                "category": "linear", "symbol": symbol, "interval": "240", "limit": limit
+                "category": "linear", "symbol": symbol, "interval": interval, "limit": limit
             })
             resp_json = resp.json()
             result = resp_json.get("result", {})
@@ -100,6 +104,98 @@ async def _fetch_ticker(symbol: str) -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"⚠️ Ticker fetch failed: {e}")
         return {"funding_rate": 0, "open_interest_usd": 0}
+
+
+MTF_INTERVALS = {"1h": ("60", 60), "4h": ("240", 240), "1d": ("D", 1440)}
+
+
+async def _metrics_for_tf(symbol: str, interval: str, minutes: int) -> Dict[str, Any]:
+    klines = await _fetch_klines(symbol, limit=150, interval=interval)
+    klines = _drop_unclosed(klines, minutes)
+    return _calc_indicators(klines)
+
+
+async def fetch_mtf_metrics(symbol: str) -> Dict[str, Any]:
+    keys = list(MTF_INTERVALS)
+    results = await asyncio.gather(
+        *[_metrics_for_tf(symbol, *MTF_INTERVALS[k]) for k in keys],
+        return_exceptions=True,
+    )
+    return {k: (r if isinstance(r, dict) else {}) for k, r in zip(keys, results)}
+
+
+def _mtf_alignment(mtf: dict) -> str:
+    trends = [(mtf.get(tf) or {}).get("ema_trend") for tf in ("1h", "4h", "1d")]
+    trends = [t for t in trends if t]
+    if not trends:
+        return "UNKNOWN"
+    if all(t == "BULLISH" for t in trends):
+        return "ALIGNED_BULL"
+    if all(t == "BEARISH" for t in trends):
+        return "ALIGNED_BEAR"
+    bull = sum(t == "BULLISH" for t in trends)
+    bear = sum(t == "BEARISH" for t in trends)
+    if bull > bear:
+        return "MIXED_BULL"
+    if bear > bull:
+        return "MIXED_BEAR"
+    return "NEUTRAL"
+
+
+def _parse_funding(items, now_ms):
+    rows = sorted(((int(i["fundingRateTimestamp"]), float(i["fundingRate"]) * 100) for i in items),
+                  key=lambda x: x[0])
+    if not rows:
+        return None, None, None
+    r72 = [r for _, r in rows]
+    r24 = [r for ts, r in rows if ts >= now_ms - 24 * 3600 * 1000]
+    avg72 = sum(r72) / len(r72)
+    avg24 = sum(r24) / len(r24) if r24 else None
+    flips = sum(1 for a, b in zip(r72, r72[1:]) if a != 0 and b != 0 and (a > 0) != (b > 0))
+    return (round(avg24, 4) if avg24 is not None else None), round(avg72, 4), flips
+
+
+def _parse_oi(items, now_ms):
+    rows = sorted(((int(i["timestamp"]), float(i["openInterest"])) for i in items), key=lambda x: x[0])
+    if len(rows) < 2:
+        return None, None
+    now_v = rows[-1][1]
+
+    def at(hours):
+        target = now_ms - hours * 3600 * 1000
+        cand = [v for ts, v in rows if ts <= target]
+        return cand[-1] if cand else rows[0][1]
+
+    o24, o72 = at(24), at(72)
+    d24 = (now_v / o24 - 1) * 100 if o24 else None
+    d72 = (now_v / o72 - 1) * 100 if o72 else None
+    return (round(d24, 2) if d24 is not None else None), (round(d72, 2) if d72 is not None else None)
+
+
+async def fetch_funding_oi_history(symbol: str, hours: int = 72) -> Dict[str, Any]:
+    out = {"funding_avg_24h": None, "funding_avg_72h": None, "funding_flips_72h": None,
+           "oi_delta_24h_pct": None, "oi_delta_72h_pct": None}
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - hours * 3600 * 1000
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            fr, oi = await asyncio.gather(
+                client.get(f"{BYBIT_API}/market/funding/history", params={
+                    "category": "linear", "symbol": symbol,
+                    "startTime": start_ms, "endTime": now_ms, "limit": 200}),
+                client.get(f"{BYBIT_API}/market/open-interest", params={
+                    "category": "linear", "symbol": symbol, "intervalTime": "1h",
+                    "startTime": start_ms, "endTime": now_ms, "limit": 200}),
+            )
+        f_list = fr.json().get("result", {}).get("list", []) or []
+        o_list = oi.json().get("result", {}).get("list", []) or []
+        a24, a72, flips = _parse_funding(f_list, now_ms)
+        d24, d72 = _parse_oi(o_list, now_ms)
+        out.update(funding_avg_24h=a24, funding_avg_72h=a72, funding_flips_72h=flips,
+                   oi_delta_24h_pct=d24, oi_delta_72h_pct=d72)
+    except Exception as e:
+        logger.warning(f"⚠️ funding/OI history failed for {symbol}: {e}")
+    return out
 
 
 def _find_extrema(series: pd.Series, lookback: int = 5) -> Tuple[pd.Series, pd.Series]:

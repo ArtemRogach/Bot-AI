@@ -3,6 +3,7 @@ import os
 import sys
 import discord
 import logging
+import time
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -17,6 +18,13 @@ logging.basicConfig(
 )
 
 from agent_client import query_agent
+# === 2.6: allowlist + per-user cooldown ===
+ALLOWED_USER_IDS = {
+    int(x) for x in os.getenv("ALLOWED_USER_IDS", "").replace(";", ",").split(",")
+    if x.strip().isdigit()
+}
+ANALYZE_COOLDOWN = float(os.getenv("ANALYZE_COOLDOWN_SECONDS", "30"))
+_last_analyze = {}
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -119,6 +127,19 @@ async def on_message(message: discord.Message):
         await message.reply(f"⚠️ Использование: `!analyze <TICKER>`\nПример: `!analyze BTC`")
         return
 
+    uid = message.author.id
+    if ALLOWED_USER_IDS and uid not in ALLOWED_USER_IDS:
+        await message.reply("⛔ Команда доступна только разрешённым пользователям.")
+        return
+
+    now = time.time()
+    last = _last_analyze.get(uid, 0.0)
+    if now - last < ANALYZE_COOLDOWN:
+        wait = int(ANALYZE_COOLDOWN - (now - last)) + 1
+        await message.reply(f"⏳ Cooldown: подождите {wait} с перед следующим анализом.")
+        return
+    _last_analyze[uid] = now
+
     logger.info(f"🔍 Запрос анализа для: {ticker}")
     loading = await message.reply(f"🔄 Сбор live-данных: {ticker}...")
 
@@ -161,7 +182,19 @@ async def on_message(message: discord.Message):
             f"📊 **Div (Vol):** {tech.get('divergence_volume', 'NONE')}"
         )
         embed.add_field(name="📈 Техническая картина", value=tech_text, inline=False)
-        
+
+        mtf = tech.get("mtf") or {}
+        mtf_lines = []
+        for tf in ("1h", "4h", "1d"):
+            d = mtf.get(tf) or {}
+            mtf_lines.append(f"{tf}: RSI {fmt(d.get('rsi'))} | {d.get('ema_trend', '—')}")
+        dyn = (f"Funding 24h: {fmt(tech.get('funding_avg_24h'), '.3f')}% | "
+               f"OI Δ24h: {fmt(tech.get('oi_delta_24h_pct'), '.1f')}%")
+        embed.add_field(
+            name=f"🧭 MTF: {tech.get('mtf_alignment', '—')}",
+            value="\n".join(mtf_lines) + "\n" + dyn,
+            inline=False,
+        )
         fund = result.get("fundamentals", {})
         fund_text = (
             f"👨‍💻 **Dev:** {fund.get('dev_commits', 0)} commits | {fund.get('github_stars', 0)}⭐\n"
