@@ -323,6 +323,15 @@ def process_symbol(symbol: str, tickers_dict: dict) -> tuple[str, str | None, st
         current_price = df["close"].iloc[-1]
         atr_percent = (atr_last / current_price * 100) if current_price > 0 else 0.0
 
+        try:
+            funding = float(ticker.get("fundingRate", 0)) * 100
+        except (ValueError, TypeError):
+            funding = 0.0
+        try:
+            live_price = float(ticker.get("lastPrice", 0)) or float(current_price)
+        except (ValueError, TypeError):
+            live_price = float(current_price)
+
         emoji = ""
         if rsi > RSI_UPPER:
             emoji = "📈"
@@ -331,7 +340,8 @@ def process_symbol(symbol: str, tickers_dict: dict) -> tuple[str, str | None, st
 
         if emoji:
             # Одна строка — и для консоли, и для Discord (моноширинный блок)
-            signal = f"{emoji} {symbol:<12} │ RSI {rsi:5.1f} │ ∆24h {delta_24h:+7.2f}% │ ATR {atr_percent:>5.2f}%"
+            signal = (f"{emoji} {symbol:<12} │ RSI {rsi:5.1f} │ ∆24h {delta_24h:+7.2f}% "
+                      f"│ Fund {funding:+.2f}% │ Price {live_price:.4f}")
             log_signal(
                 source="scanner", symbol=symbol, timeframe=TIMEFRAME,
                 price=float(current_price), rsi=float(rsi), atr_pct=float(atr_percent),
