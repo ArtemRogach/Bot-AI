@@ -4,6 +4,7 @@ import os
 import threading
 from datetime import datetime
 
+import config
 import pandas as pd
 import ta
 import requests
@@ -111,64 +112,79 @@ def init_client() -> HTTP:
 
 
 #===== DISCORD =====
-def send_discord_message(content: str) -> None:
-    """
-    Отправляет сообщение в Discord.
-    Если длина > 2000 символов — разбивает на несколько сообщений.
-    """
+def _pack_fields(lines, max_chars=1000):
+    """Режет строки на чанки <= max_chars (лимит поля embed 1024 с учётом fences)."""
+    fields, cur, cur_len = [], [], 0
+    for line in lines:
+        if cur and cur_len + len(line) + 1 > max_chars:
+            fields.append("\n".join(cur))
+            cur, cur_len = [], 0
+        cur.append(line)
+        cur_len += len(line) + 1
+    if cur:
+        fields.append("\n".join(cur))
+    return fields
+
+
+def send_discord_embed(signals, now_str):
+    """Одно embed-сообщение: группы 📈/📉 полями; при переполнении — несколько embed."""
     if not DISCORD_WEBHOOK_URL:
-        logging.info("Discord webhook не настроен — сообщение не отправлено")
+        logging.info("Discord webhook не настроен — embed не отправлен")
         return
 
-    MAX_LEN = 1900  # Discord limit is 2000, оставляем запас
-    lines = content.split('\n')
+    over = sorted(s for s in signals if s.startswith("📈"))
+    under = sorted(s for s in signals if s.startswith("📉"))
+    fields = []
+    for name, lines in (("📈 Перекупленность", over), ("📉 Перепроданность", under)):
+        if not lines:
+            continue
+        chunks = _pack_fields(lines)
+        multi = len(chunks) > 1
+        for i, chunk in enumerate(chunks, 1):
+            suffix = f" · часть {i}/{len(chunks)}" if multi else ""
+            fields.append({
+                "name": f"{name} ({len(lines)}){suffix}",
+                "value": f"```\n{chunk}\n```",
+                "inline": False,
+            })
 
-    chunks = []
-    current_chunk = []
-    current_len = 0
+    embeds, cur_fields, cur_chars = [], [], 0
+    for f in fields:
+        fchars = len(f["name"]) + len(f["value"])
+        if cur_fields and (len(cur_fields) >= 25 or cur_chars + fchars > 5500):
+            embeds.append(cur_fields)
+            cur_fields, cur_chars = [], 0
+        cur_fields.append(f)
+        cur_chars += fchars
+    if cur_fields:
+        embeds.append(cur_fields)
 
-    for line in lines:
-        line_len = len(line) + 1  # +1 учитывает символ переноса \n
-        # Если добавление целой строки превысит лимит и в чанке уже что-то есть → сохраняем чанк
-        if current_len + line_len > MAX_LEN and current_chunk:
-            chunks.append('\n'.join(current_chunk))
-            current_chunk = [line]
-            current_len = line_len
-        else:
-            current_chunk.append(line)
-            current_len += line_len
-
-    # Добавляем последний чанк
-    if current_chunk:
-        chunks.append('\n'.join(current_chunk))
-
-    total = len(chunks)
-    for i, chunk in enumerate(chunks, 1):
-        # Если сообщение разбито на части, оборачиваем каждую в код-блок для чистоты
-        if total > 1:
-            formatted_chunk = f"```\n{chunk}\n```"
-        else:
-            formatted_chunk = chunk  # Одинарное сообщение оставляем как есть (в main уже есть ```)
-
+    for idx, ef in enumerate(embeds, 1):
+        title = f"RSI 4h сканер • {now_str} • сигналов: {len(signals)}"
+        if len(embeds) > 1:
+            title += f" • embed {idx}/{len(embeds)}"
         payload = {
-            "content": formatted_chunk,
+            "embeds": [{
+                "title": title,
+                "color": 0xF39C12,
+                "fields": ef,
+                "footer": {"text": "Не фин. совет"},
+            }],
             "username": "RSI 4h Scanner",
             "avatar_url": "https://i.imgur.com/4M34hi2.png",
         }
-
         for attempt in range(1, 4):
             try:
-                response = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
-                response.raise_for_status()
-                logging.info(f"✅ Часть {i}/{total} отправлена в Discord ({len(formatted_chunk)} симв.)")
+                r = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+                r.raise_for_status()
+                logging.info(f"✅ embed {idx}/{len(embeds)} отправлен ({len(ef)} полей)")
                 break
             except requests.RequestException as e:
                 if attempt == 3:
-                    logging.error(f"❌ Ошибка отправки части {i} в Discord (3 попытки): {e}")
+                    logging.error(f"❌ embed {idx} не отправлен (3 попытки): {e}")
                 else:
-                    logging.warning(f"⚠️ Discord часть {i}, попытка {attempt}: {e}; retry через {2*attempt}s")
+                    logging.warning(f"⚠️ embed {idx}, попытка {attempt}: {e}; retry через {2*attempt}s")
                     time.sleep(2 * attempt)
-
 
 # ===== RSI =====
 
@@ -418,9 +434,7 @@ def main() -> None:
         elapsed_process = time.time() - start_process
 
         if signals:
-            header = f"RSI 4h сканер • {now_str} • сигналов: {len(signals)}\n"
-            body = "```\n" + "\n".join(sorted(signals)) + "\n```"
-            send_discord_message(header + body)
+            send_discord_embed(signals, now_str)
         else:
             print("   Нет активных сигналов")
 
