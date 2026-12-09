@@ -13,6 +13,7 @@ poll_interval_seconds = 14400  # 4 часа
 timeframe_minutes = "240"
 candle_limit = 150
 max_workers = 10
+request_gap_seconds = 0.05
 
 # 🆕 Настройки синхронизации внешних данных
 [sync]

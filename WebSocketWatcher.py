@@ -156,12 +156,18 @@ def send_discord_message(content: str) -> None:
             "avatar_url": "https://i.imgur.com/4M34hi2.png",
         }
 
-        try:
-            response = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=10)
-            response.raise_for_status()
-            logging.info(f"✅ Часть {i}/{total} отправлена в Discord ({len(formatted_chunk)} симв.)")
-        except requests.RequestException as e:
-            logging.error(f"❌ Ошибка отправки части {i} в Discord: {e}")
+        for attempt in range(1, 4):
+            try:
+                response = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+                response.raise_for_status()
+                logging.info(f"✅ Часть {i}/{total} отправлена в Discord ({len(formatted_chunk)} симв.)")
+                break
+            except requests.RequestException as e:
+                if attempt == 3:
+                    logging.error(f"❌ Ошибка отправки части {i} в Discord (3 попытки): {e}")
+                else:
+                    logging.warning(f"⚠️ Discord часть {i}, попытка {attempt}: {e}; retry через {2*attempt}s")
+                    time.sleep(2 * attempt)
 
 
 # ===== RSI =====
@@ -233,6 +239,7 @@ def fetch_high_volume_tickers(client: HTTP) -> dict:
 def get_klines(client: HTTP, symbol: str) -> pd.DataFrame | None:
     """Загружает OHLCV-свечи и рассчитывает ATR. Возвращает None при ошибке."""
     try:
+        _throttle()
         r = client.get_kline(
             category="linear",
             symbol=symbol,
@@ -338,6 +345,19 @@ def process_symbol(symbol: str, tickers_dict: dict) -> tuple[str, str | None, st
 
     except Exception as e:
         return symbol, None, f"exception: {e}"
+
+_rate_lock = threading.Lock()
+_last_req = [0.0]
+REQUEST_GAP = config.get("scanner", {}).get("request_gap_seconds", 0.05)
+
+
+def _throttle():
+    """Глобальный интервал между запросами к Bybit (~20 req/s) против ErrCode 10006."""
+    with _rate_lock:
+        wait = _last_req[0] + REQUEST_GAP - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _last_req[0] = time.time()
 
 # ===== ГЛАВНЫЙ ЦИКЛ =====
 def main() -> None:
