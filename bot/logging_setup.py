@@ -2,6 +2,7 @@
 import json
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def setup_logging(logfile: str, level=logging.INFO):
     root.handlers.clear()
     console = logging.StreamHandler(sys.stdout)
     console.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    fileh = logging.FileHandler(log_dir / logfile, encoding="utf-8")
+    fileh = RotatingFileHandler(log_dir / logfile, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     fileh.setFormatter(JsonFormatter())
     root.addHandler(console)
     root.addHandler(fileh)

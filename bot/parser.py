@@ -18,6 +18,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 OUT_DIR = PROJECT_DIR / "log"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+PARSER_DEBUG = os.getenv("PARSER_DEBUG", "false").lower() in ("1", "true", "yes")
 
 # Таймауты (мс)
 TIMEOUT_NAVIGATE = 30000
@@ -328,16 +329,16 @@ async def main(symbol: str = "FOLKS", headless: bool = True):
             await asyncio.sleep(2)
             
             # Сохраняем полный HTML для отладки
-            html = await page.content()
-            html_file = OUT_DIR / f"dropstab_{clean_symbol.lower()}_playwright.html"
-            with open(html_file, "w", encoding="utf-8") as f:
-                f.write(html)
-            log(f"💾 HTML сохранён: {html_file}")
-            
-            # Делаем скриншот (опционально, для отладки)
-            screenshot_file = PROJECT_DIR / f"dropstab_{clean_symbol.lower()}_screenshot.png"
-            await page.screenshot(path=str(screenshot_file), full_page=True)
-            log(f"📸 Скриншот: {screenshot_file}")
+            if PARSER_DEBUG:
+                html = await page.content()
+                html_file = OUT_DIR / f"dropstab_{clean_symbol.lower()}_playwright.html"
+                with open(html_file, "w", encoding="utf-8") as f:
+                    f.write(html)
+                log(f"💾 HTML сохранён: {html_file}")
+
+                screenshot_file = OUT_DIR / f"dropstab_{clean_symbol.lower()}_screenshot.png"
+                await page.screenshot(path=str(screenshot_file), full_page=True)
+                log(f"📸 Скриншот: {screenshot_file}")
             
             # Парсим данные
             log("🔍 Парсинг данных...")
@@ -347,10 +348,11 @@ async def main(symbol: str = "FOLKS", headless: bool = True):
             print(format_result(data))
             
             # Сохраняем JSON
-            json_file = PROJECT_DIR / f"dropstab_{clean_symbol.lower()}_parsed.json"
-            with open(json_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False, default=str)
-            log(f"💾 JSON: {json_file}")
+            if PARSER_DEBUG:
+                json_file = PROJECT_DIR / f"dropstab_{clean_symbol.lower()}_parsed.json"
+                with open(json_file, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+                log(f"💾 JSON: {json_file}")
             
             return data
             
@@ -360,11 +362,12 @@ async def main(symbol: str = "FOLKS", headless: bool = True):
             traceback.print_exc()
             
             # Сохраняем ошибку в файл
-            error_file = PROJECT_DIR / f"dropstab_{symbol.lower()}_error.txt"
-            with open(error_file, "w") as f:
-                f.write(str(e))
-                traceback.print_exc(file=f)
-            log(f"💾 Ошибка сохранена: {error_file}")
+            if PARSER_DEBUG:
+                error_file = PROJECT_DIR / f"dropstab_{symbol.lower()}_error.txt"
+                with open(error_file, "w") as f:
+                    f.write(str(e))
+                    traceback.print_exc(file=f)
+                log(f"💾 Ошибка сохранена: {error_file}")
             
         finally:
             await context.close()

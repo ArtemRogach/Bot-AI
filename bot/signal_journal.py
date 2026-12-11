@@ -19,6 +19,7 @@ _COLUMNS = ("ts", "source", "symbol", "timeframe", "price", "rsi", "atr_pct", "d
 def _conn():
     conn = sqlite3.connect(str(_DB), timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA journal_size_limit=8388608;")
     return conn
 
 

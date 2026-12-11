@@ -7,6 +7,11 @@ services:
       - bot-data:/app/data
       - bot-log:/app/log
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   bot:
     build: .
@@ -16,6 +21,11 @@ services:
       - bot-data:/app/data
       - bot-log:/app/log
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   bot-data:
