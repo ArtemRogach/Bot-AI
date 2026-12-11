@@ -11,6 +11,7 @@ import requests
 from pybit.unified_trading import HTTP
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from .signal_journal import log_signal
+from .logging_setup import setup_logging
 try:
     import tomllib          # Python 3.11+
 except ModuleNotFoundError:
@@ -79,13 +80,7 @@ if not isinstance(MAX_WORKERS, int) or MAX_WORKERS < 1:
     print("MAX_WORKERS исправлен на 10")
 
 # ===== ЛОГИРОВАНИЕ =====
-_LOG_DIR = Path(__file__).resolve().parent.parent / "log"
-_LOG_DIR.mkdir(parents=True, exist_ok=True)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.FileHandler(_LOG_DIR / "rsi_monitor.log", encoding="utf-8"), logging.StreamHandler()]
-)
+setup_logging("rsi_monitor.log")
 
 # ===== THREAD-LOCAL КЛИЕНТ BYBIT =====
 # Каждый поток получает свой экземпляр HTTP-клиента,

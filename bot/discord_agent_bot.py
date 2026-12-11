@@ -6,6 +6,7 @@ import logging
 import time
 from pathlib import Path
 from dotenv import load_dotenv
+from .logging_setup import setup_logging
 
 # Загружаем .env из директории скрипта
 # Корень проекта (bot/ -> root); .env и логи берём из корня
@@ -13,13 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=ROOT / ".env")
 
 logger = logging.getLogger(__name__)
-_LOG_DIR = ROOT / "log"
-_LOG_DIR.mkdir(parents=True, exist_ok=True)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.FileHandler(_LOG_DIR / "ai_bot.log", encoding="utf-8"), logging.StreamHandler(sys.stdout)]
-)
+setup_logging("ai_bot.log")
 
 from .agent_client import query_agent
 # === 2.6: allowlist + per-user cooldown ===
