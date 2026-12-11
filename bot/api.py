@@ -102,6 +102,7 @@ def summary(_: bool = Depends(auth)):
 @app.get("/api/stats/calibration")
 def calibration(_: bool = Depends(auth)):
     bins = {"0-39": 0, "40-59": 0, "60-79": 0, "80-100": 0}
+    table = {}
     if _has_db():
         with closing(_conn()) as c:
             for (conf,) in c.execute("select confidence from signals where source='agent' and confidence is not null"):
@@ -109,9 +110,17 @@ def calibration(_: bool = Depends(auth)):
                 elif conf < 60: bins["40-59"] += 1
                 elif conf < 80: bins["60-79"] += 1
                 else: bins["80-100"] += 1
-    return {"schema_version": SCHEMA_VERSION,
-            "bins": [{"bin": k, "n": v, "hit_rate": None} for k, v in bins.items()],
-            "note": "hit_rate заполняется в фазе 4.1"}
+            if _table(c, "calibration"):
+                for r in c.execute("select grp,horizon,n,hits,expectancy from calibration"):
+                    table[(r["grp"], r["horizon"])] = dict(r)
+    out = []
+    for k, v in bins.items():
+        row = table.get((f"agent:conf{k}", 4))
+        out.append({"bin": k, "n": v,
+                    "hit_rate": round(row["hits"] / row["n"] * 100, 1) if row and row["n"] else None,
+                    "expectancy": row["expectancy"] if row else None})
+    return {"schema_version": SCHEMA_VERSION, "bins": out,
+            "detail": [{"grp": g, "horizon": h, **s} for (g, h), s in sorted(table.items())]}
 
 
 if __name__ == "__main__":
