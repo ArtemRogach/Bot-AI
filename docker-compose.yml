@@ -37,9 +37,17 @@ services:
       - bot-data:/app/data
       - bot-log:/app/log
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8000),3)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
     logging:
       driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # mem_limit: 256m   # опционально для малого VPS
 
 volumes:
   bot-data:
