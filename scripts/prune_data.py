@@ -59,9 +59,15 @@ def main():
             if now - p.stat().st_mtime > SYNC_LOG_TTL_DAYS * 86400:
                 p.unlink(missing_ok=True); sync += 1
 
+    # чистка backtest-БД, если давно не обновлялась
+    bt = ROOT / "data" / "backtest.db"
+    bt_removed = 0
+    if bt.exists() and now - bt.stat().st_mtime > int(os.getenv("BACKTEST_TTL_DAYS", "30")) * 86400:
+        bt.unlink(missing_ok=True); bt_removed = 1
+
     du = shutil.disk_usage(ROOT)
     used_pct = du.used / du.total * 100
-    print(f"prune: signals={removed} dropstab={drop} sync_logs={sync} | "
+    print(f"prune: signals={removed} dropstab={drop} sync_logs={sync} backtest={bt_removed} | "
           f"disk {used_pct:.1f}% used ({du.free // 2**20} MB free)")
     if used_pct > 80:
         print("⚠️ WARNING: диск занят >80%")

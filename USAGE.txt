@@ -1,0 +1,114 @@
+BOT-AI — ИНСТРУКЦИЯ ПО ИСПОЛЬЗОВАНИЮ
+====================================
+
+1. УСТАНОВКА
+   git clone <repo> && cd Bot-AI
+   python -m venv .venv
+   .venv\Scripts\activate            (Windows) / source .venv/bin/activate (Linux)
+   pip install -r requirements.txt
+   copy .env.example .env            (Windows) / cp .env.example .env (Linux)
+   -> заполнить .env: DISCORD_BOT_TOKEN, DASHSCOPE_API_KEY, DISCORD_WEBHOOK_URL; остальное опционально
+   python -m bot.data_sync.sync_mapping     (первичный маппинг тикер->CoinGecko)
+
+2. ЗАПУСК СЕРВИСОВ
+   python run_scanner.py             RSI-сканер (цикл по границе 4h-свечи UTC)
+   python run_bot.py                 Discord AI-бот (!analyze TICKER / !a / @mention)
+   python -m bot.api                 REST API http://127.0.0.1:8000
+   Docker: docker compose up -d      (scanner+bot+api; volumes для data/log)
+
+3. УТИЛИТЫ (scripts/)
+   check_metrics.py BTC              live MTF(1h/4h/1d) + funding/OI (без ключей)
+   analyze_cli.py BTC [note]         AI-вердикт в терминал (без Discord)
+   show_journal.py 15                последние записи журнала сигналов
+   evaluate_signals.py --horizons 4,24   hit-rate по живому журналу
+   run_calibration.py                пересчёт калибровки hit/exp -> таблица calibration
+   run_backtest.py                   бэктест на истории (п.4)
+   prune_data.py                     гигиена диска: retention + чистка (раз в сутки)
+
+4. БЭКТЕСТ
+   Запуск по умолчанию:  python scripts/run_backtest.py
+   Universe: символы с МЕДИАННЫМ суточным оборотом за окно >= --min-median (по умолч. $1M).
+             Медиана устойчива к всплескам последние дни (не берёт "выстреливший вчера" токен).
+             Per-bar фильтр --min-turnover ($1M) дополнительно гарантирует ликвидность в момент сигнала.
+   Флаги: --symbols 0 (кап; 0=все прошедшие медиану)  --days 90  --min-median 1e6  --min-turnover 1e6
+          --variants V0,V1,V2,V2b,V3,V4,V1+V2  --horizons 4,24  --train 60  --cost 0.1
+          --no-cache (перезапрос свечей)  --purge (удалить data/backtest.db целиком)
+   Варианты: V0 сырой mean-reversion; V1 +trend-фильтр старшего ТФ; V2 стоп 1xATR; V2b стоп 2xATR;
+             V3 тейк-профит 2xATR; V4 инверсия направления; V1+V2 комбинация.
+   Вывод — таблица со столбцами:
+     variant : имя варианта стратегии (V0, V1, V2, V2b, V3, V4, V1+V2).
+     h       : горизонт в часах (4 или 24) — через сколько часов после сигнала
+               измеряется исход (close соответствующей 4h-свечи).
+     split   : часть окна:
+               all   — всё окно (90д): общая картина для сравнения, НЕ для финального выбора;
+               train — первые ~60д: на них подбираем/сравниваем параметры;
+               val   — последние ~30д: "экзамен" на unseen-данных. Вариант берём в прод
+                       только если exp>0 и n>=30 именно на val (защита от overfit).
+     n       : число сигналов варианта, доживших до горизонта (размер выборки).
+               n<30 — статистически ненадёжно; выводы не делать.
+     hit%    : hits/n*100 — доля сигналов, где цена пошла в ожидаемую сторону
+               (OVERBOUGHT->вниз, OVERSOLD->вверх; LONG->вверх, SHORT->вниз).
+     exp%    : expectancy — средний чистый результат на один сигнал, %:
+               exp = p*avg_win + (1-p)*avg_loss - cost, где p=hit%/100.
+               Учитывает ВЕЛИЧИНУ выигрышей/проигрышей и издержки (--cost).
+               Главный критерий: exp>0 = есть край; exp<=0 = не торговать.
+   Как читать (правила):
+     - Смотреть в первую очередь exp, а не hit%. Высокий hit% при exp<0 = ловушка
+       (частые мелкие плюсы съедаются редкими огромными минусами).
+     - Варианты сравнивать на одних данных (all), финальное решение — по val.
+     - Малый n (например 8) = шум: один выброс определяет exp; не доверять.
+     - Стоп не всегда улучшает: для mean-reversion узкий стоп выбивает в whipsaw
+       перед откатом (V2/V2b могут быть хуже V0). Тейк-профит (V3) фиксирует импульс
+       и может дать exp>0 там, где голый выход в нуле.
+     - Фильтр тренда (V1) сильно режет n; если n упал до единиц — фильтр слишком строг
+       или режим не тот; пересматривать, а не верить exp на n=8.
+   Пример чтения (реальный прогон): V3 h=24 all n=907 hit=61.9 exp=+0.74 -> кандидат
+     (большая выборка, плюс), подтвердить на val. V1 n=8 exp=-10 -> игнор (мало данных).
+     V2 exp хуже V0 -> стоп вредит mean-reversion в этом режиме.
+   Функции: from bot.backtest import run_backtest, signals_from_df, variant_ret, metrics, median_daily_turnover
+   API: GET /api/stats/backtest (последний прогон).
+   Оговорки: survivorship (делистнутые недоступны); lookahead исключён (решение по прошлым свечам);
+             издержки константой --cost; funding не моделируется.
+
+5. КАЛИБРОВКА (hit/exp по живым сигналам)
+   python scripts/run_calibration.py  -> таблица calibration в data/signals.db
+   API: GET /api/stats/calibration (bins hit_rate + detail avg_win/avg_loss/expectancy)
+   hit% = hits/n (доля угадываний направления); exp = p*avg_win + (1-p)*avg_loss - комиссии.
+   Торговать только при exp>0 и достаточном n; калибровка по режимам рынка — следующий шаг.
+
+6. ХРАНЕНИЕ И ОЧИСТКА (диск)
+   data/cache.db      маппинг тикеров (перезапись синком; WAL<=8MB)
+   data/signals.db    журнал сигналов + calibration + daily_stats
+                      сырые сигналы TTL 90д (prune), перед удалением свёртка в daily_stats
+   data/backtest.db   kline_cache (4h OHLCV, TTL 7д) + backtest_results (последние 10 прогонов)
+                      --purge удаляет целиком; prune сносит если >30д без обновлений
+                      медианный отбор грузит все перпы (~960) -> кэш ~30-40MB, переиспользуется
+   log/               rsi_monitor.log, ai_bot.log (ротация 5MB x4); dropstab_* (TTL 7д, только PARSER_DEBUG=true)
+   logs/              sync_YYYYMMDD.log (TTL 14д)
+   Ручная очистка:  python scripts/prune_data.py
+                    python scripts/run_backtest.py --purge
+   Мониторинг: prune печатает % занятого диска; warning при >80%.
+
+7. API (контракт для будущего Android-клиента)
+   GET /api/health                  диск/БД/последний сигнал
+   GET /api/signals?symbol=&source=&recommendation=&limit=&offset=
+   GET /api/signals/{id}
+   GET /api/stats/summary | /api/stats/calibration | /api/stats/backtest
+   Auth: если задан API_TOKEN в .env -> заголовок Authorization: Bearer <token>
+   schema_version в каждом ответе (аддитивная эволюция контракта)
+
+8. ТЕСТЫ И ЛИНТ
+   pytest -q        (divergence, mtf, cg_stale, api, calibration)
+   ruff check .
+
+9. ЧАСТЫЕ ПРОБЛЕМЫ
+   Bybit ErrCode 10006 (rate limit) -> throttle встроен; увеличить request_gap_seconds в config/config.toml
+   Discord 401 -> неверный/удалённый webhook URL в .env (проверить хвост/кавычки/лишние символы)
+   Docker build audioop-lts -> в requirements.lock маркер "; python_version >= \"3.13\""
+   pytest ModuleNotFoundError bot -> pythonpath=["."] в pyproject.toml (или python -m pytest)
+   cannot VACUUM from within a transaction -> commit перед VACUUM (исправлено в prune_data)
+   CRLF warning для .sh -> .gitattributes (*.sh eol=lf); для yaml безобидно
+
+10. ЗАМЕТКИ
+    Не финансовый совет. Выбор варианта стратегии — по validation, не по all.
+    Android-клиент (план ~6 мес) подключается к тем же /api/* эндпоинтам.

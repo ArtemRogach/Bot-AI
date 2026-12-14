@@ -123,6 +123,18 @@ def calibration(_: bool = Depends(auth)):
             "detail": [{"grp": g, "horizon": h, **s} for (g, h), s in sorted(table.items())]}
 
 
+@app.get("/api/stats/backtest")
+def backtest(_: bool = Depends(auth)):
+    p = ROOT / "data" / "backtest.db"
+    rows = []
+    if p.exists():
+        with closing(sqlite3.connect(f"file:{p}?mode=ro", uri=True)) as c:
+            c.row_factory = sqlite3.Row
+            rows = [dict(r) for r in c.execute(
+                "select * from backtest_results where run_id=(select max(run_id) from backtest_results) "
+                "order by variant, horizon, split")]
+    return {"schema_version": SCHEMA_VERSION, "rows": rows}
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8000)
