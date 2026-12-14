@@ -4,6 +4,7 @@ import py_compile
 import sqlite3
 import subprocess
 import sys
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +65,9 @@ def api():
 
 
 def git_clean():
+    import shutil
+    if shutil.which("git") is None:
+        return True, "skipped (no git in container)"
     out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
     bad = [f for f in out if f.endswith((".env", ".db", ".log", ".bak"))
            or f.startswith(("data/", "log/", "logs/")) or ".venv" in f]
@@ -78,8 +82,11 @@ def files():
 
 
 def env():
-    p = (ROOT / ".env").exists()
-    return True, (".env present" if p else "WARN: .env missing (бот не стартует без него)")
+    if (ROOT / ".env").exists():
+        return True, ".env present"
+    if os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DASHSCOPE_API_KEY"):
+        return True, "env vars injected (container)"
+    return True, "WARN: no .env and no env vars (бот не стартует)"
 
 
 check("compile", compile_all)
