@@ -99,9 +99,10 @@ BOT-AI — ИНСТРУКЦИЯ ПО ИСПОЛЬЗОВАНИЮ
    data/cache.db      маппинг тикеров (перезапись синком; WAL<=8MB)
    data/signals.db    журнал сигналов + calibration + daily_stats
                       сырые сигналы TTL 90д (prune), перед удалением свёртка в daily_stats
-   data/backtest.db   kline_cache (4h OHLCV, TTL 7д) + backtest_results (последние 10 прогонов)
-                      --purge удаляет целиком; prune сносит если >30д без обновлений
-                      медианный отбор грузит все перпы (~960) -> кэш ~30-40MB, переиспользуется
+   data/backtest.db   kline_cache (4h OHLCV, окно=max days за прогоны, инкрементальный добор)
+                      + kline_meta (покрытие окна) + backtest_results/signal_features/
+                      signal_outcomes (последние 10 прогонов); --purge удаляет целиком;
+                      prune сносит файл если >30д без обновлений; кэш 365д ~100-200MB
    log/               rsi_monitor.log, ai_bot.log (ротация 5MB x4); dropstab_* (TTL 7д, только PARSER_DEBUG=true)
    logs/              sync_YYYYMMDD.log (TTL 14д)
    Ручная очистка:  python scripts/prune_data.py

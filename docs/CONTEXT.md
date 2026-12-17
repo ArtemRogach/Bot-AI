@@ -71,8 +71,9 @@ tests/: test_divergence, test_mtf, test_cg_stale, test_api, test_calibration (11
 
 ## 5. Хранение и жизненный цикл (диск-осознанность)
 - signals.db: сырые TTL90д (prune), перед удалением свёртка в daily_stats; calibration-агрегаты живут вечно.
-- backtest.db: kline_cache TTL7д; backtest_results последние 10 прогонов; --purge удаляет целиком;
-  prune сносит если >30д (BACKTEST_TTL_DAYS). Сырые сигналы бэктеста НЕ хранятся.
+- backtest.db: kline_cache окно=max(days) за прогоны + kline_meta (пагинация, инкрементальный добор);
+  backtest_results/signal_features/signal_outcomes последние 10 прогонов; --purge удаляет целиком;
+  prune сносит если >30д (BACKTEST_TTL_DAYS). Снапшоты фичей сигналов хранятся (10 прогонов).
 - cache.db: перезапись синком; WAL<=8MB (journal_size_limit), closing-соединения.
 - log/: ротация 5MB x4; dropstab_* TTL7 (только PARSER_DEBUG=true). logs/: sync_* TTL14.
 - backups/: backup_db.py онлайн-бэкап keep7, ВНУТРИ volume bot-data (НЕ /opt/Bot-AI/data на хосте!).
